@@ -3,11 +3,11 @@ layout: default
 ---
 <article class="post">
   <header class="post-header">
-    <p class="post-meta"><time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: "%b %-d, %Y" }}</time> · <a href="{{ "/about/" | relative_url }}">{{ site.author }}</a>{% if page.tags.size > 0 %} · {% for t in page.tags %}<a href="{{ "/tags/" | relative_url }}#{{ t }}">{{ t }}</a>{% unless forloop.last %}, {% endunless %}{% endfor %}{% endif %}</p>
-    {% if page.image %}<img class="post-hero" src="{{ page.image | relative_url }}" alt="{{ page.image_alt | default: '' | escape }}">{% endif %}
+    <p class="post-meta kicker"><time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: "%b %-d, %Y" }}</time> · <a href="{{ "/about/" | relative_url }}">{{ site.author }}</a>{% if page.tags.size > 0 %} · {% for t in page.tags %}<a href="{{ "/tags/" | relative_url }}#{{ t }}">{{ t }}</a>{% unless forloop.last %}, {% endunless %}{% endfor %}{% endif %}</p>
     <h1 class="post-title">{{ page.title | escape }}</h1>
     {% if page.subtitle %}<p class="post-subtitle">{{ page.subtitle | escape }}</p>{% endif %}
     {% if page.links %}<p class="post-links">{% for l in page.links %}<a href="{{ l.url }}">[{{ l.label | escape }}]</a>{% unless forloop.last %} {% endunless %}{% endfor %}</p>{% endif %}
+    {% if page.image %}<img class="post-hero" src="{{ page.image | relative_url }}" alt="{{ page.image_alt | default: '' | escape }}">{% endif %}
   </header>
   {% unless page.toc == false %}<nav class="toc" hidden aria-label="Contents"><div class="toc-inner"><h2>Contents</h2><ul></ul></div></nav>{% endunless %}
   <div class="post-content">
@@ -27,7 +27,7 @@ layout: default
   </section>
 
   {% assign shown = 0 %}{% assign picked = "" %}
-  {% capture related %}{% for p in site.posts %}{% if shown < 3 and p.url != page.url %}{% assign common = 0 %}{% for t in p.tags %}{% if page.tags contains t %}{% assign common = 1 %}{% endif %}{% endfor %}{% if common == 1 %}<li><a href="{{ p.url | relative_url }}">{{ p.title | escape }}</a><time>{{ p.date | date: "%b %-d, %Y" }}</time></li>{% assign shown = shown | plus: 1 %}{% assign picked = picked | append: p.url | append: "|" %}{% endif %}{% endif %}{% endfor %}{% for p in site.posts %}{% if shown < 3 and p.url != page.url %}{% unless picked contains p.url %}<li><a href="{{ p.url | relative_url }}">{{ p.title | escape }}</a><time>{{ p.date | date: "%b %-d, %Y" }}</time></li>{% assign shown = shown | plus: 1 %}{% endunless %}{% endif %}{% endfor %}{% endcapture %}
+  {% capture related %}{% for p in site.posts %}{% if shown < 3 and p.url != page.url and p.draft != true %}{% assign common = 0 %}{% for t in p.tags %}{% if page.tags contains t %}{% assign common = 1 %}{% endif %}{% endfor %}{% if common == 1 %}<li><a href="{{ p.url | relative_url }}">{{ p.title | escape }}</a><time>{{ p.date | date: "%b %-d, %Y" }}</time></li>{% assign shown = shown | plus: 1 %}{% assign picked = picked | append: p.url | append: "|" %}{% endif %}{% endif %}{% endfor %}{% for p in site.posts %}{% if shown < 3 and p.url != page.url and p.draft != true %}{% unless picked contains p.url %}<li><a href="{{ p.url | relative_url }}">{{ p.title | escape }}</a><time>{{ p.date | date: "%b %-d, %Y" }}</time></li>{% assign shown = shown | plus: 1 %}{% endunless %}{% endif %}{% endfor %}{% endcapture %}
   {% if shown > 0 %}<section class="related"><h2>You might also like</h2><ul>{{ related }}</ul></section>{% endif %}
 
   {% if site.disqus.shortname %}{% include disqus_comments.html %}{% endif %}
@@ -35,29 +35,30 @@ layout: default
 <script>
 (function () {
   var body = document.querySelector(".post-content");
-  var hs = body.querySelectorAll("h2[id], h3[id]");
+  var top = body.querySelector("h1[id]") ? "H1" : "H2";
+  var hs = body.querySelectorAll(top === "H1" ? "h1[id], h2[id]" : "h2[id], h3[id]");
   hs.forEach(function (h) {
     var a = document.createElement("a");
     a.className = "anchor"; a.href = "#" + h.id; a.textContent = "#"; a.setAttribute("aria-label", "Link to this section");
     h.appendChild(a);
   });
   var toc = document.querySelector(".toc");
-  if (toc && body.querySelectorAll("h2[id]").length >= 3) {
+  if (toc && body.querySelectorAll(top.toLowerCase() + "[id]").length >= 2) {
     var root = toc.querySelector("ul"), sub = null;
     hs.forEach(function (h) {
       var li = document.createElement("li"), a = document.createElement("a");
       a.href = "#" + h.id; a.textContent = h.firstChild.textContent.trim(); li.appendChild(a);
-      if (h.tagName === "H2" || !sub) { root.appendChild(li); if (h.tagName === "H2") { sub = document.createElement("ul"); li.appendChild(sub); } }
+      if (h.tagName === top || !sub) { root.appendChild(li); if (h.tagName === top) { sub = document.createElement("ul"); li.appendChild(sub); } }
       else sub.appendChild(li);
     });
     toc.querySelectorAll("ul:empty").forEach(function (u) { u.remove(); });
     toc.hidden = false;
-    document.querySelector(".post").classList.add("has-toc");
+    document.querySelector(".post").classList.add("has-toc"); document.body.classList.add("has-toc");
     var links = {};
     toc.querySelectorAll("a").forEach(function (a) { links[a.getAttribute("href").slice(1)] = a; });
     var mark = function () {
       var cur = null;
-      hs.forEach(function (h) { if (h.getBoundingClientRect().top < 140) cur = h; });
+      hs.forEach(function (h) { if (h.getBoundingClientRect().top < 120) cur = h; });
       toc.querySelectorAll("a.on").forEach(function (x) { x.classList.remove("on"); });
       if (cur && links[cur.id]) links[cur.id].classList.add("on");
     };

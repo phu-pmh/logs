@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="{{ page.lang | default: site.lang | default: "my" }}">
   {% include head.html %}
-  <body>
+  <body class="layout-{{ page.layout | default: 'page' }}">
     <div class="wrap">
       {% include header.html %}
       <main aria-label="Content">

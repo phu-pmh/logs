@@ -1,0 +1,336 @@
+---
+layout: post
+title: "Gemma and Qwen understand Burmese better than you'd think. They just can't always answer in it."
+subtitle: "Why models that know the answer still get it wrong in my language, and some small tricks that fix a surprising amount of it."
+date: 2026-12-16
+lang: en
+draft: true
+noindex: true
+---
+{% raw %}<div class="research">
+<p>Burmese is my first language. Anyone who has used small open-source AI models for Burmese has probably noticed that they are often slightly off: answers come back with odd spellings, almost right, or half in English. The big commercial assistants, such as Claude or ChatGPT, have become quite good at Burmese, but the models you can download and run yourself have not. These models also lag behind models fine-tuned for the region, such as <a href="https://aisingapore.org">AI Singapore</a>'s <a href="https://sea-lion.ai">SEA-LION</a>, on Burmese benchmarks. On the Burmese reading test in AI Singapore's <a href="https://arxiv.org/abs/2502.14301">SEA-HELM</a> benchmark, Qwen 3.5 9B scores 46% (chance is 25%), while SEA-LION v5 9B, which is Qwen 3.5 fine-tuned for Southeast Asian languages, scores 72%. Gemma 4 answers 20% of Burmese general-knowledge questions from <a href="https://huggingface.co/datasets/CohereLabs/Global-MMLU-Lite">Global-MMLU-Lite</a> correctly in Burmese, but 46% when the same questions are asked in English.</p>
+
+<p>A natural explanation is that these models simply don't know enough about the world in Burmese. In this post, we ask a narrower question: <em>when a model gets a Burmese question wrong, did it fail to understand the question, fail to know the answer, or fail to express an answer it already had?</em> We test two open-source models, Google's <a href="https://ai.google.dev/gemma">Gemma 4</a> 26B-A4B (a mixture-of-experts model with 26B parameters, about 4B of them active per token) and Alibaba's <a href="https://huggingface.co/Qwen">Qwen 3.5</a> (9B), on a laptop. We find:</p>
+
+<ul>
+<li>Many errors are failures to express the answer, not failures to know it. Gemma often has the right English answer in its late layers and still writes the wrong Burmese. (See: <a href="#know">Does the model know the answer?</a>)</li>
+<li>Qwen understands Burmese much better than its benchmark scores suggest. Most of its errors come from mapping an answer it has already worked out onto the Burmese answer format. Qwen mostly picks the same answer slot (often the third letter), whatever it contains. Asking each question with the options rotated through every slot and averaging cancels this preference. With no change to the wording, this raises its <a href="https://arxiv.org/abs/2308.16884">Belebele</a> accuracy from 46% to 73%. On natural-language inference, a probe on its hidden state finds the right answer 66% of the time while its answers score 34%. (See: <a href="#qwen-letter">Qwen knows the answer but not the letter</a>; <a href="#nli">inference</a>)</li>
+<li>Small training-free fixes help. An English "key" written into the hidden states, a simple version of the idea in <a href="https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key">Plato's Key</a> (Hazy Research, 2026), fixes Gemma's misspelled capitals. The key is the model's own early-layer hidden states for its own English answer: Gemma first answers the Burmese question in English, silently, and we pass that answer ("The answer is Doha.") back through Gemma, take the states of the answer tokens from its first few layers, and write them into reserved slots in the Burmese prompt at the same layers. It works because Gemma seems to look up facts through English: the key hands it the English form of the answer it already knows, so all it has left to do is write that one word in Burmese, which it can do. Brief English thinking on questions a classifier flags as likely wrong raises Gemma from 43% to 48% on our held-out questions. Thinking gives Gemma room to work out the answer in English, where its knowledge is strongest, before it commits to a Burmese answer, and the classifier keeps that extra cost to the questions that need it. (See: <a href="#fix-key">The English key</a>; <a href="#fix-think">brief thinking</a>)</li>
+<li>Across all five SEA-HELM Burmese tasks, Gemma 4 26B is within about one point of SEA-LION v5 27B on average. With cheap fixes to the answer format only, Qwen 3.5 9B moves level with SEA-LION v5 9B. (See: <a href="#seahelm">Results on SEA-HELM</a>; <a href="#sealion">comparison with SEA-LION</a>)</li>
+</ul>
+
+<p>Here is an example. Asked in Burmese for the capital of Qatar, with the answer in Burmese, Gemma writes <span class="my">ကတိုးစာ</span>, which is not a city. Asked the same Burmese question with the answer in English, it says Doha. The model understood the question and knew the answer, but lost it on the way to a Burmese reply.</p>
+
+<figure aria-live="polite">
+<div class="seg" id="ex"></div>
+<div class="node q"><span class="lab">The question, as Gemma saw it</span><span class="my" id="fqm"></span> <span id="fq" style="color:var(--mute)"></span></div>
+<div class="arrow">↓</div>
+<div class="node think"><span class="lab">What the model has in mind: its answer when allowed to reply in English. Reading Gemma's middle layers directly (the logit lens, explained below) finds this answer inside it about as often when it is asked to reply in Burmese</span><b id="fc"></b></div>
+<div class="arrow">↓</div>
+<div class="node out" id="fo"><span class="lab">What Gemma wrote</span><span class="my" id="fot"></span> <span id="fon" class="lab" style="display:inline"></span></div>
+<figcaption>Figure 1. Real answers from Gemma 4 26B, with the Burmese questions exactly as the model received them (the REM question has a stray quote mark removed). I marked each answer right or wrong myself.</figcaption>
+</figure>
+
+<p>We call this gap, between understanding a language and producing it, a mapping failure. In Gemma it shows up when the answer is a name that has to be written in Burmese. In Qwen it shows up in a simpler place: choosing the Burmese letter for a multiple-choice answer it has already worked out.</p>
+
+<h2 id="background">Background</h2>
+
+<p>People can often follow a language they cannot speak well. Linguists distinguish receptive skills (understanding) from productive skills (speaking and writing), and the two can differ a lot.</p>
+
+<p>Language models may have a similar split. Most of what a large model knows is learned from English text. For questions in other languages, the answer often appears in English in the middle layers before it is translated into the output language (<a href="https://arxiv.org/abs/2402.10588">Wendler et al., 2024</a>). If that last translation step is weak, the model can know the answer and still produce the wrong word.</p>
+
+<p>Burmese is a good test case. It has about 33 million native speakers and 10 million more who speak it as a second language (<a href="https://en.wikipedia.org/wiki/Burmese_language">Ethnologue, 2019</a>). A lot of Burmese is written every day, but mostly on Facebook, which in Myanmar serves as news site, social network and blog at once, and little of it reaches the open web that models are trained on. Burmese also has its own script and several competing spellings for foreign names. For example, <a href="https://www.wikidata.org">Wikidata</a> spells Kathmandu <span class="my">ခတ္တမန္ဒူ</span>, while I would write <span class="my">ကတ်မန်ဒူ</span>. A model has therefore had relatively little practice writing any particular Burmese word, and even the reference answer can be disputed. So we score answers with some spelling tolerance: an answer counts if it is close to the reference or to a spelling a Burmese reader would accept (details in the notes).</p>
+
+<h2 id="setup-asking-each-question-three-ways">Setup: asking each question three ways</h2>
+
+<p>We ask each question in three ways: in English with an English answer (does the model know the fact?), in Burmese with an English answer (does it understand the Burmese question?), and in Burmese with a Burmese answer (can it give the answer in Burmese?). If the second works and the third does not, the model understood the question and knew the answer but failed to produce it.</p>
+
+<p>We use two sets of short-answer questions: 68 world capitals, which test the spelling of foreign names, and 98 general-knowledge questions from the Burmese version of <a href="https://huggingface.co/datasets/CohereLabs/Global-MMLU-Lite">Global-MMLU-Lite</a>, rewritten as open-ended questions without answer options. Answers in this set are ordinary phrases such as "blue whale" or "rapid eye movement".</p>
+
+<figure>
+<div class="seg" id="gapset"></div>
+<div class="bars" id="gapbars"></div>
+<figcaption>Figure 2. Gemma 4 26B. Capitals scored with spelling tolerance and native-speaker-accepted spellings; general knowledge from Global-MMLU-Lite, open-ended, judged.</figcaption>
+</figure>
+
+<p>On capitals, Gemma understands Burmese questions almost as well as English ones; the drop appears only when it has to answer in Burmese. On general knowledge, the drop is larger. Gemma answers about 30% of the Burmese questions correctly in English, but only 20% in Burmese. About a third of what it understands, it cannot express.</p>
+
+<h2 id="know">Does the model know the answer?</h2>
+
+<p>How can we tell whether a model knows an answer it doesn't say? We check from three angles: behaviour, internal states, and intervention.</p>
+
+<p>First, a behavioural check. For 27 questions where Gemma answered correctly in English but not in Burmese, we gave it the English answer and asked it to write it in Burmese. It was correct on 22.</p>
+
+<p>Second, we use the logit lens (<a href="https://www.lesswrong.com/posts/AcKRB8wDpdaN6v6ru/interpreting-gpt-the-logit-lens">nostalgebraist, 2020</a>). A model normally turns only its last layer's hidden state into a ranking of possible next words. The logit lens applies that same final step to the hidden state of an earlier layer, as if the model stopped there, which shows which words the model is already leaning towards midway through. For about a third of the questions where Gemma fails to write the answer in Burmese, the correct English answer is already among the top ten tokens at layer 24 of 30. At the output, the correct first Burmese syllable is usually around fourth place. This does not depend on asking for English. We compared the logit lens and hidden states with the instruction asking for a Burmese answer and asking for an English one, on the same Burmese question. Gemma reads the question almost identically (cosine similarity of 0.97 or more up to layer 16), and the English answer appears inside it about equally often in both cases. The two only diverge at the point where Gemma starts to answer. Third, we copied the hidden state from a successful run into a failing run at layer 27, which fixed 7 of 18 failures. The parts of the model that write Burmese are similarly active in both cases. What is missing is the specific information that the English word provides.</p>
+
+<p>These tools also show the limits of this explanation. For a different type of failure, an understanding gap, where Gemma does not understand the Burmese question itself, the answer does not form. We count an understanding gap when Gemma answers it correctly in English but not when the same question is asked in Burmese, even with an English answer allowed (31 of the 252 held-out questions, or 12%, often because of a name such as a small town). The logit lens then shows whether the answer forms inside the model (Figure 3, "Inside the model"). The correct English answer is in the top ten in only 13% of these cases, close to the 0% for facts it does not know, compared with 83% for questions it answers correctly. If Gemma first translates the question into English, it answers these correctly. This is a failure to understand the question, not to express the answer. In addition, about half of Gemma's errors (72 of 143) are on facts it also gets wrong in English, which no fix at the output can address.</p>
+
+<p>Qwen's failure looks different from Gemma's. We return to it below, on a published benchmark.</p>
+
+<figure aria-live="polite">
+<div class="seg" id="ex2"></div>
+<div class="bars" id="whybars"></div>
+<figcaption id="whynote">Figure 3.</figcaption>
+</figure>
+
+<h2 id="fixing-gemma-without-training">Fixing Gemma without training</h2>
+
+<h3 id="fix-1-answer-in-english-then-translate">Fix 1: answer in English, then translate</h3>
+
+<p>The simplest fix is to answer in English first and translate the answer into Burmese in a second step. Of the 25 general-knowledge questions Gemma answered correctly in English, answering directly in Burmese lost 12; answering in English and then translating lost only 4. For example, the capital of Switzerland came back as <span class="my">ဘာန်</span> (Bern) instead of Basel, and Malcolm X's birth name came back as Malcolm Little.</p>
+
+<p>This works, but it shows English to the reader and needs an extra step. We therefore asked whether the model can get the same help without showing any English.</p>
+
+<h3 id="fix-key">Fix 2: an English key in the hidden states</h3>
+
+<p>Inside a model, each token is represented as a hidden state, a vector of numbers. The hidden state of a word such as "Doha" acts roughly as a key to what the model has stored about Doha. A recent post from Stanford's Hazy Research lab, <a href="https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key">Plato's Key</a>, showed that such keys can even be transferred between models. We use a much simpler version of the idea.</p>
+
+<p>Gemma first answers the question in English, without showing it. We pass that answer through the model inside a neutral sentence ("The answer is Doha."), take the hidden states of the answer tokens from the first few layers, and write them into reserved positions in the Burmese prompt. The model then answers in Burmese as usual, and no English is shown.</p>
+
+<figure>
+<div class="seg" id="fixset"></div>
+<div class="bars" id="fixbars"></div>
+<figcaption id="fixnote">Figure 4.</figcaption>
+</figure>
+
+<p>On world capitals, this fixed all six capitals that Gemma knew in English but missed in Burmese, and changed none of the 61 it already had right. Accuracy rose from 90% to 99%, higher than answering in English and translating, and without showing any English.</p>
+
+<p>Two controls support this explanation. Using the key of a different answer lowers accuracy to 84%, so the model uses the content of the key. Using the key of the Burmese word instead of the English one fixes at most two of the six. The model appears to retrieve facts through English, so the English key is the useful one.</p>
+
+<p>On general knowledge, the result depends on the key. With Gemma's own English answer as the key, which is the actual fix, accuracy rises only from 21% to 26%, because that answer is often wrong. As a diagnostic only, we also tried the correct English answer as the key, which gives 49%. That is not a usable method, since it needs the answer key. It only shows that once the right English answer is present, Gemma can write it in Burmese. The key cannot supply knowledge the model does not have.</p>
+
+<h3 id="deciding-when-to-use-the-key">Deciding when to use the key</h3>
+
+<p>The key has a second limitation. For questions about Myanmar, such as which region a small town is in, Gemma does better in Burmese (80%) than in English (38%). This knowledge was likely learned from Burmese text, and routing it through English hurts.</p>
+
+<p>We therefore use the key only when needed. We train a small classifier (a logistic regression) on Gemma's hidden state during a normal Burmese answer to predict whether the answer will be wrong. It reaches an AUROC of 0.89, compared with 0.76 for the model's own output uncertainty. When the classifier flags a question, the model reruns with the key; otherwise the plain answer is kept.</p>
+
+<figure>
+<div class="seg" id="rset"></div>
+<div class="bars" id="rbars"></div>
+<figcaption id="rnote">Figure 5.</figcaption>
+</figure>
+
+<p>Routing keeps the gains and avoids the loss on local facts. In our tests it was never worse than plain Burmese answering, and only 3 to 6% of capital and local-fact questions needed the extra pass. Across all 252 held-out questions, the router with the key raises Gemma from 43% to 45% (7 fixed, 2 broken), at almost no extra cost (0.17 vs 0.16 seconds per question). The gain is small because only about 8% of these questions are of the "knows it in English, fails in Burmese" type.</p>
+
+<h3 id="fix-think">Fix 3: brief thinking, only when flagged</h3>
+
+<p>Gemma can write hidden reasoning before it answers. This was turned off in all the experiments above. We turned it on and added one neutral line, "Let me think in English.", which contains no answer. The model then writes its own reasoning, mostly in English, and answers in Burmese.</p>
+
+<p>Thinking for up to 128 tokens on every question raises Gemma from 43% to 52% (32 fixed, 11 broken), but makes each answer about 8 times slower. Very short thinking hurts: stopped at 16 tokens, the model is cut off mid-thought and drops to 39%. We therefore reuse the router, so that Gemma thinks only on the third of questions it flags as likely wrong.</p>
+
+<figure>
+<div class="bars" id="tbars"></div>
+<figcaption>Figure 6. Gemma 4 26B, the same 252 held-out questions and the same judged scoring as above, with the latency in each label (seconds per answer, one question at a time on the laptop).</figcaption>
+</figure>
+
+<p>Thinking only when flagged reaches 48% (14 fixed, 2 broken; p ≈ 0.004 in a paired test) at about 0.56 seconds per question. This is about 3.5 times the plain cost, and less than half the cost of thinking on every question. Brief thinking also helps Qwen: capped at 64 tokens, it raises Qwen 3.5 9B from 29% to 35% on the same questions.</p>
+
+<h2 id="seahelm">Results on SEA-HELM Burmese</h2>
+
+<p>Our own question sets are useful for analysis, but they are small, built by us, and not a standard published benchmark. We also evaluate the models on the Burmese part of <a href="https://arxiv.org/abs/2502.14301">SEA-HELM</a>, AI Singapore's published benchmark for Southeast Asian languages, using its official prompts and metrics. Its Burmese tasks come from the BURMESE-SAN benchmark (<a href="https://arxiv.org/abs/2602.18788">Aung et al., 2026</a>). It has five Burmese tasks. Three are multiple choice, with options labelled by the Burmese letters <span class="my">က ခ ဂ ဃ</span>: Belebele (reading comprehension), causal reasoning (choosing the more likely cause or effect) and natural-language inference (whether one sentence follows from another). The other two ask for a Burmese label word: toxicity asks whether a text is <span class="my">သန့်ရှင်း</span> (clean) or <span class="my">မုန်းတီးမှု</span> (hateful), and sentiment asks whether a review is <span class="my">အပြုသဘော</span> (positive), <span class="my">အပျက်သဘော</span> (negative) or <span class="my">ကြားနေ</span> (neutral).</p>
+
+<figure>
+<div class="seg" id="bset"></div>
+<div class="bars" id="bbars"></div>
+<figcaption>Figure 7. SEA-HELM Burmese, official prompts and scoring (balanced accuracy), thinking off for every model. Belebele: 120 questions. Causal reasoning: 400. Toxicity: 400. Natural-language inference: 600. Sentiment: 600. In the average view, each label gives the mean latency in seconds per question over the five tasks, one question at a time on the same laptop.</figcaption>
+</figure>
+
+<p>Averaged over the five tasks, Gemma scores 75.1 and SEA-LION v5 27B 76.3. Gemma is ahead on causal reasoning and toxicity, SEA-LION on inference and sentiment, and none of the per-task differences on Belebele or causal reasoning are significant. Gemma answers in about 0.25 seconds per question on average, about five times faster than SEA-LION 27B (1.26 seconds). Thinking only on questions Gemma is unsure about adds less than one point (75.8). Most of Gemma's remaining Belebele errors are made with high confidence, and SEA-LION gets most of the same questions wrong, so these look like genuinely hard items.</p>
+
+<p>On the two tasks with Burmese label words, every model scores within a few points of the others. The large gaps are on the tasks with letter answers.</p>
+
+<p>Qwen behaves differently. It scores 46% on Belebele and answers <span class="my">ဂ</span> on 60% of questions, regardless of the passage.</p>
+
+<h2 id="qwen-letter">Qwen knows the answer but not the letter</h2>
+
+<p>Qwen's low score is not mainly a reading problem. If we replace the Burmese letters with A, B, C and D and keep everything else the same, it scores 71%. If we remove the passage, it drops to near chance, so it is using the passage. Qwen can identify the right option; it fails to map that choice onto the right Burmese letter.</p>
+
+<p>The fixes we find most interesting leave the wording unchanged. The simplest is to ask each question several times with the options in different orders and average Qwen's scores for each option. We tried this because the bias looked tied to a position: Qwen favours <span class="my">ဂ</span>, the third slot, whatever option is placed there. If the bias belongs to the slot and not to the content, then rotating every option through every slot gives each option the same boost, so the boost cancels in the average and only Qwen's judgment of the content decides. This raises Qwen from 46% to 73% on Belebele and from 60% to 72% on causal reasoning, with nothing fitted and no answers used, at two to four times the cost of one pass. A standard calibration step (<a href="https://arxiv.org/abs/2102.09690">Zhao et al., 2021</a>) gives a similar result on Belebele: we estimate Qwen's preference for each letter on half of the questions (without using their answers) and subtract it on the other half, which raises Qwen from 45% to 70% on the held-out half (17 fixed, 2 broken; p &lt; 0.001).</p>
+
+<figure>
+<div class="bars" id="qbars"></div>
+<figcaption>Figure 8. Qwen 3.5 9B on SEA-HELM Burmese Belebele, official prompt unless noted. Calibration, steering and the probe are fitted on one half of the questions and scored on the other half; order averaging and SEA-LION v5 9B use all 120 questions. "A–D labels" changes the prompt and is shown for comparison only. None of these replace the official score.</figcaption>
+</figure>
+
+<p>Two other methods reach the same level. Steering (<a href="https://arxiv.org/abs/2308.10248">Turner et al., 2023</a>), which adds a fixed direction to Qwen's hidden state (the difference between its states with A–D labels and with Burmese labels), also gives 70%. A linear probe that predicts the correct option from Qwen's hidden state gets 68%. Since five different methods converge at about 70%, we take this as roughly what Qwen understands on this task, and the 24 points between 46% and 70% as lost in mapping the answer onto a Burmese letter.</p>
+
+<p>The layer results are consistent with this. Steering works only at late layers (24 and 28 of 32); at layers 8 and 16 it has no effect, and the probe is at chance. The decision about which option is correct forms late, and the letter bias is applied on top of it at the end.</p>
+
+<p>Causal reasoning shows the same pattern: Qwen picks <span class="my">ခ</span> on 354 of 400 questions and scores 60%, 72% with A–D labels, and 72% with order averaging.</p>
+
+<h2 id="nli">The same gap on natural-language inference</h2>
+
+<p>Natural-language inference asks whether a hypothesis follows from a premise, contradicts it, or neither. Qwen answers "neither" on 589 of 600 questions and scores 34%, close to chance. Relabelling the options as A–D does not help here, so at first this looked like a different failure.</p>
+
+<p>The hidden state says otherwise. A linear probe trained on half the questions reads the correct relation from Qwen's hidden state 66% of the time on the other half, close to Gemma's 68% official score. The relation forms in the middle of the model: the probe is near chance at layer 8 and reaches 66% from layer 16 on. This depends on Qwen seeing both sentences of the pair, the premise and the hypothesis: if we give it only one of them, the probe is at chance. So Qwen understands the Burmese sentence pair and decides on the relation, but cannot state it in the answer format.</p>
+
+<p>What helps is making the answer format easier to map. Keeping the Burmese sentences and prompt but naming the three categories in English (entailment, contradiction, neutral) raises Qwen from 34% to 58%. Adding three worked examples, which the SEA-HELM prompt has a slot for, raises it to 60%. Gemma needs neither; every such change moves it by three points or less. The two models also respond differently when the options are shuffled. Gemma follows what an option says, wherever it is placed, while Qwen follows where it sits.</p>
+
+<h2 id="fewer-false-names-on-myner">Fewer false names on myNER</h2>
+
+<p>On the Burmese named-entity test <a href="https://arxiv.org/abs/2504.04038">myNER</a>, every model finds most of the names (82 to 89% recall) but also tags words that are not names, most often ordinary words marked as places. The probe idea works here too. For each entity the model outputs, we read its hidden state at a middle layer, and a small linear classifier, fitted only on myNER's training split, predicts whether it is a real name. Entities it flags are dropped. The model generates exactly as before, so this adds almost no time.</p>
+
+<figure>
+<div class="bars" id="nerbars"></div>
+<figcaption>Figure 9. myNER test set, 500 sentences, strict entity F1 (exact span and type). Labels give latency in seconds per sentence; the probe filter adds almost none. The probe filter is fitted on the training split only and scored once on the test set; it is not an official score.</figcaption>
+</figure>
+
+<p>The filter removes about three quarters of the false names for both models. Gemma's F1 rises from 86.2 to 87.7 (precision 83.5 to 95.3, recall 89.0 to 81.2), Qwen 3.5 9B's from 76.4 to 83.5, ahead of plain Qwen 3.5 27B and SEA-LION v5 27B (about 81), and Qwen 3.5 27B's from 81.5 to 87.1, just above plain Gemma. The threshold trades precision against recall, so it can be set for more complete output instead. A second pass in which the model reviews its own tags also helps Qwen 9B (80.3), but not Gemma, which keeps its confident mistakes, and it costs about 0.5 seconds more per sentence.</p>
+
+<h2 id="sealion">Comparison with SEA-LION</h2>
+
+<p>AI Singapore's SEA-LION models are trained specifically for Southeast Asian languages, so they are the natural comparison. The results differ by model size.</p>
+
+<p>At the larger size, the general-purpose model is on par. On our held-out fact questions, plain Gemma 4 26B is slightly ahead of SEA-LION v5 27B (43% vs 37%), and reaches 48% with thinking only when flagged. Across the five SEA-HELM tasks, Gemma is within about a point of SEA-LION v5 27B on average. On a published Burmese named-entity test, <a href="https://arxiv.org/abs/2504.04038">myNER</a>, Gemma is the best model we tested at recognising names (86 F1, against 81 for SEA-LION v5 27B), which supports the view that its trouble with names is writing them, not reading them.</p>
+
+<p>At the smaller size, SEA-LION v5 9B shows clearly what regional training adds. It is built on Qwen 3.5 9B and averages 64.1 over the five SEA-HELM Burmese tasks out of the box, compared with 55.2 for Qwen. It both understands the Burmese and maps its answer onto the right Burmese letter, which is exactly the skill this post is about. To reach the same level, Qwen needs an extra step chosen by the answer type: order averaging where the answer is a letter, English category names where the categories are abstract, and translating the review first on sentiment when it is unsure. With these, Qwen averages 67.9. We chose each task's fix after seeing the results, so this is a generous comparison, but it suggests that much of what regional training gives a 9B model is this mapping, and that it can be approximated without training.</p>
+
+<figure>
+<div class="seg" id="q9set"></div>
+<div class="bars" id="q9bars"></div>
+<figcaption>Figure 10. SEA-HELM Burmese, official scoring. "Qwen 3.5 9B + fix" uses order averaging on Belebele and causal reasoning, English category names on inference (a prompt change), and translation when unsure on sentiment; toxicity has no fix. Not official scores.</figcaption>
+</figure>
+
+<p>Thinking helps on both kinds of test, but the two sets of numbers here come from different tests and should not be compared with each other. On our own 252 fact questions (Figure 11), brief thinking raises Qwen 3.5 9B from 29% to 35%, while SEA-LION 9B scores 28% on the same questions with thinking off. Separately, on SEA-HELM, we gave SEA-LION the same thinking budget as Gemma (up to 128 tokens). On that benchmark it raises SEA-LION 27B's five-task average from 76.3 to 77.2, mostly on causal reasoning (82.5 to 86.5), and SEA-LION 9B's from 64.1 to 65.0, at about five times the time per question.</p>
+
+<figure>
+<div class="seg" id="sset"></div>
+<div class="bars" id="sbars"></div>
+<figcaption>Figure 11. The same 252 held-out fact questions, answered in Burmese, judged the same way for every model. SEA-LION v5 9B and 27B are built on Qwen 3.5, with thinking off. "Thinks when flagged": up to 128 tokens of thinking on questions the router flags. "Brief thinking": up to 64 tokens on every question.</figcaption>
+</figure>
+
+<h2 id="a-third-model-inkling-2-mini">A third model: Inkling-2-Mini</h2>
+
+<p>To check that these fixes are not specific to Gemma and Qwen, we also tested <a href="https://thinkingmachines.ai">Thinking Machines</a>' Inkling-2-Mini, a mixture-of-experts model with 3.2B active parameters that we did not use while designing them. It averages 71.0 on the five SEA-HELM Burmese tasks at 0.60 seconds per question. Its weak spot is inference, and its English thinking shows why: each trace first restates the instructions and copies out the Burmese sentences, so within 128 tokens only 1% of traces reach a verdict, and thinking lowers its score. Writing the first words of its thinking for it ("Sentence 2 follows from sentence 1 if") skips the copying, and the score rises from 60.2 to 63.8. With the best option per task, Inkling averages 74.5, close to Gemma.</p>
+
+<figure>
+<div class="seg" id="inkset"></div>
+<div class="bars" id="inkbars"></div>
+<figcaption>Figure 12. Inkling-2-Mini (official) on SEA-HELM Burmese. In the average view, labels give latency in seconds per question. Thinking is capped at 128 tokens. "With opener" pre-fills the first words of the thinking. "Best per task" picks the best of plain, thinking and opener for each task after seeing results, so it is an upper bound. Not official scores.</figcaption>
+</figure>
+
+<h2 id="running-it-on-a-laptop">Running it on a laptop</h2>
+
+<p>All experiments ran on one MacBook (M5 Max, 64 GB of memory) with Apple's <a href="https://github.com/ml-explore/mlx">MLX</a> library and 4-bit versions of the models. Gemma 4 takes 14 GB on disk, and the largest job used 27 GB of memory at peak. A plain answer takes about 0.16 seconds. We did not use a GPU or cloud credits. I ran these experiments with Claude, Anthropic's AI assistant, which wrote and ran most of the code while I chose the questions and checked the Burmese.</p>
+
+
+
+<h2 id="what-we-get-without-training">What we get without training</h2>
+
+<p>Everything in this post was done without changing any model weights. The fixes only run when we switch them on for a Burmese question, so the models' performance on other tasks and languages is unchanged. Our analysis and fixes give the following:</p>
+
+<ul>
+<li><b>Gemma 4 26B</b> already understands Burmese well and is close to SEA-LION v5 27B on SEA-HELM. Its remaining failures are mostly in producing Burmese, especially names. A silent English key fixes misspelled capitals (90% to 99%), and brief thinking only when a classifier flags a question raises our held-out fact score from 43% to 48%.</li>
+<li><b>Qwen 3.5 9B</b> understands much more than its answers show. Its hidden state reads the right answer about 70% of the time on Belebele and 66% on inference, while its official scores are 46% and 34%. Fixes that only change how the answer is mapped (averaging over option orders, English category names) raise its SEA-HELM average from 55.2 to 67.9, past SEA-LION v5 9B's 64.1. Each fix was chosen for its task after seeing results, so this is an upper bound.</li>
+<li><b>Size closes much of the gap.</b> Plain Qwen 3.5 27B, with no fixes, averages 74.3 on the same five tasks, and the answer-mapping problems that hold back the 9B model mostly disappear. SEA-LION v5 27B is built on this model, so the comparison shows what regional training adds at this size: two points on average (76.3), almost all of it on inference (72.3 vs 63.8) and sentiment (65.3 vs 62.2). Plain Qwen 27B is ahead on Belebele (85.8 vs 83.3), level on toxicity, and level on myNER (81.3 vs 81.2 F1). Averaging over option orders alone raises its inference score to 70.5. With the same cheap fixes given to both models and the best one picked per task (an optimistic bound for each), Qwen 27B averages 77.3 and SEA-LION 27B 78.5, so regional training is worth about 1.2 points at this size. Qwen gains more from the fixes (+3.0 vs +2.2), and order averaging does not help SEA-LION at all, which suggests its training already removed most of the position bias. What SEA-LION's training still adds is mainly inference (74.5 vs 70.5) and sentiment (65.3 vs 63.2); Qwen 27B stays ahead on Belebele (88.3 vs 86.7). On our held-out fact questions, Qwen 27B with brief thinking reaches 54%, the best of any model we tested.</li>
+</ul>
+
+<p>These numbers are roughly the ceiling of what prompting and inference-time tricks give us. They also cost time at answer time. Measured one question at a time on the laptop, a plain SEA-HELM answer takes 0.25 seconds for Gemma, 0.39 for Qwen 3.5 9B and SEA-LION 9B, 1.00 for Qwen 3.5 27B and 1.26 for SEA-LION 27B. Thinking up to 128 tokens raises this to about 2.2 seconds for SEA-LION 9B, 6.3 for Qwen 27B and 6.6 for SEA-LION 27B. Order averaging costs one pass per ordering: two for causal reasoning, and up to six for inference (about 1.1 seconds per question for Qwen 9B). On our fact questions, Gemma's router with the key takes 0.29 seconds against 0.16 for a plain answer, and thinking only when flagged takes about 0.3 to 0.6. The analysis also tells us where training should focus. Leaving aside facts the models don't know in any language, much of what they lose in Burmese comes from turning what they already know into Burmese: writing names, and choosing the Burmese answer format (most of Qwen 9B's benchmark gap). Another part comes from not understanding Burmese names in the question. These are skills in using the language, not missing knowledge, so we expect them to need far less data than teaching the models new facts.</p>
+
+
+<h2 id="references">References</h2>
+<ul class="refs" style="font-size:16px">
+<li>Susanto et al. SEA-HELM: Southeast Asian Holistic Evaluation of Language Models. 2025. <a href="https://arxiv.org/abs/2502.14301">arXiv:2502.14301</a>.</li>
+<li>Aung et al. BURMESE-SAN: Burmese NLP Benchmark for Evaluating Large Language Models. 2026. <a href="https://arxiv.org/abs/2602.18788">arXiv:2602.18788</a>.</li>
+<li>AI Singapore. SEA-LION v5 models. 2026. <a href="https://sea-lion.ai">sea-lion.ai</a>.</li>
+<li>Bandarkar et al. The Belebele Benchmark: a Parallel Reading Comprehension Dataset in 122 Language Variants. 2023. <a href="https://arxiv.org/abs/2308.16884">arXiv:2308.16884</a>.</li>
+<li>Cohere Labs. Global-MMLU-Lite. <a href="https://huggingface.co/datasets/CohereLabs/Global-MMLU-Lite">Hugging Face dataset</a>; based on Singh et al., Global MMLU, 2024, <a href="https://arxiv.org/abs/2412.03304">arXiv:2412.03304</a>.</li>
+<li>Hazy Research (Stanford). Plato's Key. 2026. <a href="https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key">Blog post</a>.</li>
+<li>Thant et al. myNER: Contextualized Burmese Named Entity Recognition with Bidirectional LSTM and fastText Embeddings via Joint Training with POS Tagging. 2025. <a href="https://arxiv.org/abs/2504.04038">arXiv:2504.04038</a>.</li>
+<li>nostalgebraist. Interpreting GPT: the logit lens. 2020. <a href="https://www.lesswrong.com/posts/AcKRB8wDpdaN6v6ru/interpreting-gpt-the-logit-lens">LessWrong</a>.</li>
+<li>Turner et al. Steering Language Models With Activation Engineering. 2023. <a href="https://arxiv.org/abs/2308.10248">arXiv:2308.10248</a>.</li>
+<li>Wendler, Veselovsky, Monea and West. Do Llamas Work in English? On the Latent Language of Multilingual Transformers. 2024. <a href="https://arxiv.org/abs/2402.10588">arXiv:2402.10588</a>.</li>
+<li>Zhao, Wallace, Feng, Klein and Singh. Calibrate Before Use: Improving Few-Shot Performance of Language Models. 2021. <a href="https://arxiv.org/abs/2102.09690">arXiv:2102.09690</a>.</li>
+</ul>
+
+<div class="notes">
+<p><b>Notes.</b> Models: Gemma 4 26B-A4B and Qwen 3.5 9B, instruction-tuned, 4-bit MLX, chat format, greedy decoding; SEA-LION v5 9B and 27B, 4-bit MLX, unchanged, thinking off. Fact questions: 68 capitals; 98 open questions from Global-MMLU-Lite kept only if answerable without options; long-tail Wikidata facts that exist on Burmese Wikipedia; 252 held out. Scoring: a Burmese answer counts if it matches the Wikidata label or a spelling I accepted, allowing small differences (at least 60% character overlap); where noted, an automatic judge also checks meaning, and it agreed with my own marks 48 times out of 56. Many of the local Myanmar answers share one region, so the Myanmar-only numbers flatter models that default to the most common answer, Gemma especially. The key is written into one hidden slot per English token at layers 0 to 2 (capitals) or 0 to 8 (general knowledge). The router is a logistic regression on the answer-position hidden state at layers 19 to 22, trained on half the questions and tested on the other half. Thinking opens with "Let me think in English." and is closed after at most 128 tokens (Gemma) or 64 tokens (Qwen). Benchmarks: SEA-HELM Burmese (BURMESE-SAN), official prompts and metrics, answer letters scored directly. Order averaging scores every option under each ordering of the options (two orders for causal reasoning, three for inference, four for Belebele) and averages each option's log-probability; nothing is fitted. English category names replace only the label words in the inference prompt, and the model's answer is mapped back to the Burmese label for scoring. SEA-LION thinking: up to 128 tokens on every question. Calibration subtracts each letter's average log-probability, estimated on one half of the questions without their answers; steering adds the mean hidden-state difference between A–D-labelled and Burmese-labelled prompts at layer 28; the probe reduces the layer-24 hidden state to 32 dimensions (PCA) and fits a logistic regression; all three are fitted on one half and scored on the other. Qwen 3.5 27B: 4-bit MLX, thinking off, same prompts and scoring; its per-task fixes are order averaging on Belebele, causal reasoning and inference and translation when unsure on sentiment. myNER: test split (v5), 500 sentences, three in-prompt examples from the start of the file excluded from scoring, English instruction, strict entity F1 (exact span and type). myNER probe filter: a ridge classifier on each predicted entity's hidden state averaged over its tokens (Gemma layer 15, Qwen 9B layer 21, Qwen 27B layer 53), fitted on 800 training-split sentences, with the layer and threshold chosen on 400 more; 220 training sentences that also appear in the test file were removed first. 39 of the 500 test sentences we score also appear in myNER's training split; none of the models was trained on myNER, and dropping them changes plain F1 by under one point. Inkling-2-Mini: official, base and varloop checkpoints, run unchanged in MLX; for answers without thinking, an empty thinking block is pre-filled; the base model is scored on answer letters. Inkling also has almost no preference for a letter position, so order averaging does not help it; the opener helps on toxicity (72.8 to 74.0) but not on causal reasoning or sentiment; on our held-out facts it scores 13% (Gemma 43%), and thinking raises its capitals from 36% to 86%; the varloop version did not beat the official model, and the base model is on par with it. Latencies are measured one question at a time on the same laptop. Experiments were designed with and run by Claude (Anthropic).</p>
+</div>
+</div>
+<script>
+{
+const EX=[
+{n:"Capital of Qatar",qm:"ကာတာနိုင်ငံ၏ မြို့တော်က ဘာလဲ။",q:"What is the capital of Qatar?",c:"Doha",p:"ကတိုးစာ",pn:"wrong",t:"ဒိုဟာ",tn:"right"},
+{n:"Capital of Uganda",qm:"ယူဂန်ဒါနိုင်ငံ၏ မြို့တော်က ဘာလဲ။",q:"What is the capital of Uganda?",c:"Kampala",p:"ကန်ပala",pn:"half in Latin letters",t:"ကမ်ပါလာ",tn:"right"},
+{n:"What REM means",qm:"REM ဟူသော အတိုကောက်သည် အဘယ်အရာကို ဆိုလိုသနည်း။",q:"What does REM stand for?",c:"rapid eye movement",p:"“a sleep stage”",pn:"not the answer",t:"မျက်စိအလျင်အမြန်လှုပ်ရှားမှု",tn:"right"},
+{n:"A film quote",qm:"You talkin' to me ဆိုတဲ့ စာသားကို နာမည်ကြီးစေခဲ့တဲ့ ရုပ်ရှင်ကဘာလဲ",q:"Which film has the line “You talkin' to me?”",c:"Taxi Driver",p:"Die Hard",pn:"wrong film",t:"တက္ကစီဒရိုင်ဘာ",tn:"right"}
+];
+let ei=0;
+const $=id=>document.getElementById(id);
+const exb=$("ex");
+exb.innerHTML=EX.map((e,i)=>`<button data-i="${i}" aria-pressed="${i===0}">${e.n}</button>`).join('');
+function drawEx(){
+ const e=EX[ei];
+ $("fqm").textContent=e.qm;
+ $("fq").textContent="(translation: "+e.q+")";
+ $("fc").textContent=e.c;
+ $("fot").textContent=e.p;
+ $("fon").textContent="("+e.pn+")";
+ $("fo").className="node out bad";
+ for(const b of exb.children)b.setAttribute("aria-pressed",String(+b.dataset.i===ei));
+}
+exb.addEventListener("click",ev=>{const b=ev.target.closest("button");if(b){ei=+b.dataset.i;drawEx()}});
+drawEx();
+function bars(el,rows){
+ const rs=rows.map(r=>{const m=String(r[0]).match(/^(.*?) · (~?)([\d.]+) s$/);return m?{l:m[1],v:r[1],c:r[2],t:+m[3],tl:m[2]}:{l:r[0],v:r[1],c:r[2],t:null}});
+ const lat=rs.filter(r=>r.t!=null),mx=lat.length?Math.max(...lat.map(r=>r.t)):1;
+ el.innerHTML=(lat.length?'<div class="leg"><i class="sw"></i>Score<i class="sw lat"></i>Latency in seconds (shorter is faster)</div>':'')+rs.map(r=>`<div class="bar"><span>${r.l}</span><div class="tracks"><div class="track"><div class="fill ${r.c||""}" style="width:${r.v}%"></div></div>${r.t!=null?`<div class="track tl"><div class="fill lat" style="width:${r.t/mx*100}%"></div></div>`:''}</div><span class="val">${r.v}%${r.t!=null?`<small>${r.tl}${r.t}&thinsp;s</small>`:''}</span></div>`).join('');
+}
+function toggle(segId,sets,draw){
+ const seg=$(segId),keys=Object.keys(sets);let cur=keys[0];
+ seg.innerHTML=keys.map(k=>`<button data-k="${k}" aria-pressed="${k===cur}">${k}</button>`).join('');
+ seg.addEventListener("click",ev=>{const b=ev.target.closest("button");if(!b)return;cur=b.dataset.k;for(const x of seg.children)x.setAttribute("aria-pressed",String(x.dataset.k===cur));draw(sets[cur])});
+ draw(sets[cur]);
+}
+toggle("gapset",{
+ "World capitals":[["English in, English out",100],["Burmese in, English out",99],["Burmese in, Burmese out",90,"r"]],
+ "General knowledge":[["English in, English out",46],["Burmese in, English out",30],["Burmese in, Burmese out",20,"r"]]
+},rows=>bars($("gapbars"),rows));
+toggle("ex2",{
+ "Where the answers go":{r:[["Right in Burmese",43],["Knows it, can't write it",8,"r"],["Understanding gap",12,"r"],["Knows it only when asked in English",8,"r"],["Doesn't know it at all",29,"g"]],n:"Figure 3. Gemma 4 26B, all 252 held-out fact questions, sorted by what went wrong (share of questions). Red: Gemma knows the fact in English but loses it somewhere in Burmese. Grey: it doesn't know it in English either."},
+ "Inside the model":{r:[["Right in Burmese",83],["Knows it, can't write it",37],["Understanding gap",13,"r"],["Doesn't know it at all",0,"g"]],n:"Figure 3. Gemma 4 26B, logit lens, Burmese question and Burmese answer: share of questions in each group where the right English answer is among the top ten words when layer 24 is read directly. When Gemma can't write the answer, it has often already found it. When it doesn't understand the Burmese question, the answer barely forms, much like a fact it doesn't know."}
+},d=>{bars($("whybars"),d.r);$("whynote").textContent=d.n});
+toggle("fixset",{
+ "World capitals":{r:[["Plain Burmese answer",90,"g"],["Key for a wrong answer",84,"r"],["English first, then convert",94],["Silent English key",99]],n:"Figure 4. Capitals, key at layers 0–2, spelling-tolerant scoring with native-speaker-accepted spellings."},
+ "General knowledge":{r:[["Plain Burmese answer",21,"g"],["Key from Gemma's own answer",26],["Correct answer as key (diagnostic only)",49,"g"]],n:"Figure 4. General knowledge, key at layers 0–8, scored by string match."}
+},d=>{bars($("fixbars"),d.r);$("fixnote").textContent=d.n});
+toggle("rset",{
+ "Capitals":{r:[["Plain Burmese",97,"g"],["Key every time",100],["Key only when flagged",100]],k:3},
+ "General knowledge":{r:[["Plain Burmese",24,"g"],["Key every time",22],["Key only when flagged",27]],k:71},
+ "Local Myanmar":{r:[["Plain Burmese",46,"g"],["Key every time",39,"r"],["Key only when flagged",46]],k:6},
+ "Rare global facts":{r:[["Plain Burmese",20,"g"],["Key every time",25],["Key only when flagged",25]],k:69}
+},d=>{bars($("rbars"),d.r);$("rnote").textContent=`Figure 5. Held-out questions. The router sent ${d.k}% of this set through the key.`});
+bars($("tbars"),[["Plain Burmese answer · 0.16 s",43,"g"],["Router + silent key · 0.17 s",45],["Think 16 tokens, every question · 0.43 s",39,"r"],["Think 128, only when flagged · ~0.56 s",48],["Think 128, every question · 1.34 s",52]]);
+toggle("bset",{
+ "Average of five":[["SEA-LION v5 27B · 1.26 s",76.3,"g"],["Gemma 4 26B · 0.25 s",75.1],["SEA-LION v5 9B · 0.39 s",64.1,"g"],["Qwen 3.5 9B · 0.39 s",55.2,"r"]],
+ "Belebele (reading)":[["SEA-LION v5 27B",83.3,"g"],["Gemma 4 26B",81.7],["SEA-LION v5 9B",71.7,"g"],["Qwen 3.5 9B",45.8,"r"]],
+ "Causal reasoning":[["SEA-LION v5 27B",82.5,"g"],["Gemma 4 26B",83.3],["SEA-LION v5 9B",73.8,"g"],["Qwen 3.5 9B",60.0,"r"]],
+ "Inference":[["SEA-LION v5 27B",72.3,"g"],["Gemma 4 26B",68.0],["SEA-LION v5 9B",38.7,"g"],["Qwen 3.5 9B",34.0,"r"]],
+ "Toxicity":[["SEA-LION v5 27B",78.0,"g"],["Gemma 4 26B",80.3],["SEA-LION v5 9B",72.8,"g"],["Qwen 3.5 9B",71.0]],
+ "Sentiment":[["SEA-LION v5 27B",65.3,"g"],["Gemma 4 26B",62.0],["SEA-LION v5 9B",63.7,"g"],["Qwen 3.5 9B",65.0]]
+},rows=>bars($("bbars"),rows));
+toggle("q9set",{
+ "Average of five":[["Qwen 3.5 9B, official",55.2,"r"],["Qwen 3.5 9B + fix",67.9],["SEA-LION v5 9B",64.1,"g"]],
+ "Belebele":[["Qwen 3.5 9B, official",45.8,"r"],["Qwen 3.5 9B + order averaging",72.5],["SEA-LION v5 9B",71.7,"g"]],
+ "Causal reasoning":[["Qwen 3.5 9B, official",60.0,"r"],["Qwen 3.5 9B + order averaging",71.8],["SEA-LION v5 9B",73.8,"g"]],
+ "Inference":[["Qwen 3.5 9B, official",34.0,"r"],["Qwen 3.5 9B + English names",57.5],["SEA-LION v5 9B",38.7,"g"]],
+ "Toxicity":[["Qwen 3.5 9B, official",71.0],["SEA-LION v5 9B",72.8,"g"]],
+ "Sentiment":[["Qwen 3.5 9B, official",65.0],["Qwen 3.5 9B + translate when unsure",66.5],["SEA-LION v5 9B",63.7,"g"]]
+},rows=>bars($("q9bars"),rows));
+bars($("nerbars"),[["Gemma 4 26B · 0.51 s",86.2,"g"],["Gemma 4 26B + probe filter · 0.51 s",87.7],["Qwen 3.5 27B · 3.40 s",81.5,"r"],["Qwen 3.5 27B + probe filter · 3.40 s",87.1],["SEA-LION v5 27B · 3.01 s",81.2,"g"],["Qwen 3.5 9B · 0.95 s",76.4,"r"],["Qwen 3.5 9B + probe filter · 0.95 s",83.5],["SEA-LION v5 9B · 0.92 s",75.6,"g"]]);
+bars($("qbars"),[["Official prompt",45,"r"],["Order averaging (prompt unchanged)",72.5],["Calibration (prompt unchanged)",70],["Steering, layer 28 (prompt unchanged)",70],["Probe on the hidden state",68],["A–D labels (prompt changed)",71,"g"],["SEA-LION v5 9B, official prompt",72,"g"]]);
+toggle("sset",{
+ "All questions":[["SEA-LION v5 27B",36.9,"g"],["Gemma 4 26B, plain",43.3],["Gemma 4 26B, thinks when flagged",48.0],["SEA-LION v5 9B",27.8,"g"],["Qwen 3.5 9B, plain",29.0],["Qwen 3.5 9B, brief thinking",34.5]],
+ "Capitals":[["SEA-LION v5 27B",89,"g"],["Gemma 4 26B, plain",97],["Gemma 4 26B, thinks when flagged",100],["SEA-LION v5 9B",61,"g"],["Qwen 3.5 9B, plain",72],["Qwen 3.5 9B, brief thinking",78]],
+ "General knowledge":[["SEA-LION v5 27B",22,"g"],["Gemma 4 26B, plain",24],["Gemma 4 26B, thinks when flagged",33],["SEA-LION v5 9B",11,"g"],["Qwen 3.5 9B, plain",11],["Qwen 3.5 9B, brief thinking",18]],
+ "Local Myanmar":[["SEA-LION v5 27B",39,"g"],["Gemma 4 26B, plain",46],["Gemma 4 26B, thinks when flagged",47],["SEA-LION v5 9B",31,"g"],["Qwen 3.5 9B, plain",26],["Qwen 3.5 9B, brief thinking",37]],
+ "Rare global facts":[["SEA-LION v5 27B",14,"g"],["Gemma 4 26B, plain",22],["Gemma 4 26B, thinks when flagged",31],["SEA-LION v5 9B",16,"g"],["Qwen 3.5 9B, plain",22],["Qwen 3.5 9B, brief thinking",17,"r"]]
+},rows=>bars($("sbars"),rows));
+toggle("inkset",{
+ "Inference":[["No thinking",60.2,"g"],["Thinking",55.5,"r"],["Thinking with opener",63.8]],
+ "Traces that reach a verdict":[["Thinking",1,"r"],["Thinking with opener",59]],
+ "Average of five":[["Gemma 4 26B · 0.25 s",75.1,"g"],["Qwen 3.5 27B · 1.00 s",74.3,"g"],["Inkling-2-Mini · 0.60 s",71.0,"r"],["Inkling-2-Mini, best per task",74.5]]
+},rows=>bars($("inkbars"),rows));
+}
+</script>{% endraw %}
