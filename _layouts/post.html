@@ -15,8 +15,8 @@ layout: default
   </div>
 
   {% assign slug = page.slug | default: page.title | slugify | split: "-" | first %}
-  <section class="cite">
-    <h2>Cite this post</h2>
+  <details class="cite">
+    <summary><h2>Cite this post</h2><span class="cite-hint">BibTeX</span></summary>
     <div class="cite-box"><button type="button" class="copy">Copy</button><pre><code id="bibtex">@misc{htut{{ page.date | date: "%Y" }}{{ slug }},
   author       = {Htut, Phu Mon},
   title        = { {{- page.title -}} },
@@ -24,13 +24,9 @@ layout: default
   howpublished = {\url{ {{- page.url | absolute_url -}} }},
   note         = {PM's Logs}
 }</code></pre></div>
-  </section>
+  </details>
 
-  {% assign shown = 0 %}{% assign picked = "" %}
-  {% capture related %}{% for p in site.posts %}{% if shown < 3 and p.url != page.url and p.draft != true %}{% assign common = 0 %}{% for t in p.tags %}{% if page.tags contains t %}{% assign common = 1 %}{% endif %}{% endfor %}{% if common == 1 %}<li><a href="{{ p.url | relative_url }}">{{ p.title | escape }}</a><time>{{ p.date | date: "%b %-d, %Y" }}</time></li>{% assign shown = shown | plus: 1 %}{% assign picked = picked | append: p.url | append: "|" %}{% endif %}{% endif %}{% endfor %}{% for p in site.posts %}{% if shown < 3 and p.url != page.url and p.draft != true %}{% unless picked contains p.url %}<li><a href="{{ p.url | relative_url }}">{{ p.title | escape }}</a><time>{{ p.date | date: "%b %-d, %Y" }}</time></li>{% assign shown = shown | plus: 1 %}{% endunless %}{% endif %}{% endfor %}{% endcapture %}
-  {% if shown > 0 %}<section class="related"><h2>You might also like</h2><ul>{{ related }}</ul></section>{% endif %}
-
-  {% if site.disqus.shortname %}{% include disqus_comments.html %}{% endif %}
+  <p class="contact">Questions or comments? Reach me on <a href="https://x.com/{{ site.twitter_username }}">X (@{{ site.twitter_username }})</a> or through <a href="https://{{ site.github_username }}.github.io">{{ site.github_username }}.github.io</a>.</p>
 </article>
 <script>
 (function () {
