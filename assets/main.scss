@@ -180,7 +180,8 @@ sup[role="doc-noteref"] a, a.footnote { text-decoration: none; font-size: 0.8em;
 .research .bar { display: grid; grid-template-columns: minmax(0, 14em) minmax(0, 1fr) 3.2em; gap: 10px; align-items: center; }
 .research .track { height: 22px; background: var(--soft); border-radius: 3px; overflow: hidden; }
 .research .fill { height: 100%; background: var(--accent); transition: width .5s; }
-.research .fill.r { background: var(--red); } .research .fill.g { background: var(--muted); }
+/* one colour for every score bar; the labels say what each row is */
+.research .fill.r, .research .fill.g { background: var(--accent); }
 .research .val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--head); }
 .research .notes { font-size: 15px; color: var(--muted); border-top: 1px solid var(--rule); margin-top: 56px; padding-top: 20px; }
 .research .notes p { margin-bottom: 12px; }

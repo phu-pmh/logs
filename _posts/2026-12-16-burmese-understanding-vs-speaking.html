@@ -288,7 +288,7 @@ toggle("gapset",{
  "General knowledge":[["English in, English out",46],["Burmese in, English out",30],["Burmese in, Burmese out",20,"r"]]
 },rows=>bars($("gapbars"),rows));
 toggle("ex2",{
- "Where the answers go":{r:[["Right in Burmese",43],["Knows it, can't write it",8,"r"],["Understanding gap",12,"r"],["Knows it only when asked in English",8,"r"],["Doesn't know it at all",29,"g"]],n:"Figure 3. Gemma 4 26B, all 252 held-out fact questions, sorted by what went wrong (share of questions). Red: Gemma knows the fact in English but loses it somewhere in Burmese. Grey: it doesn't know it in English either."},
+ "Where the answers go":{r:[["Right in Burmese",43],["Knows it, can't write it",8,"r"],["Understanding gap",12,"r"],["Knows it only when asked in English",8,"r"],["Doesn't know it at all",29,"g"]],n:"Figure 3. Gemma 4 26B, all 252 held-out fact questions, sorted by what went wrong (share of questions)."},
  "Inside the model":{r:[["Right in Burmese",83],["Knows it, can't write it",37],["Understanding gap",13,"r"],["Doesn't know it at all",0,"g"]],n:"Figure 3. Gemma 4 26B, logit lens, Burmese question and Burmese answer: share of questions in each group where the right English answer is among the top ten words when layer 24 is read directly. When Gemma can't write the answer, it has often already found it. When it doesn't understand the Burmese question, the answer barely forms, much like a fact it doesn't know."}
 },d=>{bars($("whybars"),d.r);$("whynote").textContent=d.n});
 toggle("fixset",{
